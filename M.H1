@@ -1,0 +1,96 @@
+import streamlit as st
+import google.generativeai as genai
+from PIL import Image
+import json
+
+# 1. Setup Streamlit Page Config
+st.set_page_config(page_title="Manhole Weight Identifier AI", page_icon="🕳️", layout="centered")
+
+st.title("🕳️ AI Manhole Cover Weight & Class Identifier")
+st.write("Upload a photo of a manhole cover, provide some context, and the AI will estimate its material, size, load class, and approximate weight.")
+
+# 2. Configure Gemini API
+# Securely get your API key from Streamlit secrets or an environment variable
+# For local testing, you can replace this with genai.configure(api_key="YOUR_API_KEY")
+if "GEMINI_API_KEY" in st.secrets:
+    genai.configure(api_key=st.secrets["GEMINI_API_KEY"])
+else:
+    api_key = st.sidebar.text_input("Enter Gemini API Key", type="password")
+    if api_key:
+        genai.configure(api_key=api_key)
+
+# 3. User Inputs
+uploaded_file = st.file_uploader("Choose a manhole cover image...", type=["jpg", "jpeg", "png"])
+
+col1, col2 = st.columns(2)
+with col1:
+    location_context = st.selectbox(
+        "Where is this manhole located?",
+        ["Pedestrian walkway / Cycle path", "Domestic driveway / Car park", "Minor road / Low traffic", "Main highway / Heavy traffic", "Dockyard / Aircraft pavement"]
+    )
+with col2:
+    size_guess = st.text_input("Estimated Size/Diameter (e.g., 600mm, 24 inches, or leave blank if unknown)", "")
+
+# 4. Processing Logic
+if uploaded_file is not None:
+    image = Image.open(uploaded_file)
+    st.image(image, caption="Uploaded Manhole Cover", use_container_width=True)
+    
+    if st.button("Analyze Cover & Estimate Weight"):
+        if not genai.get_default_api_key() and 'api_key' not in locals():
+            st.error("Please provide a valid Gemini API Key in the sidebar.")
+        else:
+            with st.spinner("Analyzing image and engineering standards..."):
+                try:
+                    # Initialize the multimodal model
+                    model = genai.GenerativeModel('gemini-2.5-flash')
+                    
+                    # Construct a highly specific prompt targeting the user's requirements
+                    prompt = f"""
+                    You are an expert civil engineer and utility infrastructure specialist. 
+                    Analyze this manhole cover image. 
+                    
+                    User provided context:
+                    - Location: {location_context}
+                    - User estimated size: {size_guess if size_guess else "Not provided, please estimate from image context"}
+                    
+                    Identify the following properties based on visual cues (markings, texture, shape, wear) and the provided location context:
+                    1. Material (e.g., Cast Iron, Ductile Iron, Composite, Concrete)
+                    2. Estimated Size/Dimensions (Clear opening diameter or dimensions in mm)
+                    3. Standard Load Class (e.g., EN 124 Classes: A15, B125, C250, D400, E600, F900 or US equivalents)
+                    4. Approximate Physical Weight of the cover alone (in kg and lbs)
+                    5. Safety/Engineering Notes (e.g., structural condition, visible defects)
+
+                    Return the output ONLY as a valid JSON object with these exact keys:
+                    "material", "estimated_size", "load_class", "approximate_weight_kg", "approximate_weight_lbs", "engineering_notes"
+                    Do not include markdown formatting or backticks around the JSON.
+                    """
+                    
+                    # Call the model with the image and text prompt
+                    response = model.generate_content([prompt, image])
+                    
+                    # Clean response string to ensure parseable JSON
+                    response_text = response.text.strip()
+                    if response_text.startswith("```json"):
+                        response_text = response_text.replace("```json", "").replace("```", "").strip()
+                    
+                    data = json.loads(response_text)
+                    
+                    # 5. Display Results nicely
+                    st.success("Analysis Complete!")
+                    st.subheader("📊 AI Estimation Results")
+                    
+                    metrics_col1, metrics_col2 = st.columns(2)
+                    metrics_col1.metric("Estimated Weight", f"~{data['approximate_weight_kg']} kg", f"~{data['approximate_weight_lbs']} lbs")
+                    metrics_col2.metric("Inferred Load Class", data['load_class'])
+                    
+                    st.markdown("---")
+                    st.write(f"**🧱 Material Detected:** {data['material']}")
+                    st.write(f"**📐 Estimated Size:** {data['estimated_size']}")
+                    st.write(f"**📍 Location Context Used:** {location_context}")
+                    
+                    st.info(f"**ℹ️ Engineering Notes:**\n{data['engineering_notes']}")
+                    
+                except Exception as e:
+                    st.error(f"An error occurred during analysis: {e}")
+                    st.write("Raw response for debugging:", response.text if 'response' in locals() else "No response")
